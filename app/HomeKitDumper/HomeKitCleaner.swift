@@ -80,12 +80,21 @@ final class HomeKitCleaner: NSObject, ObservableObject, HMHomeManagerDelegate {
             }
             return s
         }
-        preview = (["Home: \(home.name)",
-                    "Delete \(toDelete.count) automations:"] + toDelete.map { "  - \($0.name)" } +
-                   ["Enable \(toEnable.count) automations:"] + toEnable.map { "  + \($0.name)" } +
-                   ["Delete \(scenesToDelete.count) empty scenes:"] + scenesToDelete.map { "  - \($0.name)" } +
-                   lines + (problems.isEmpty ? [] : ["PROBLEMS (these items are skipped):"] + problems.map { "  ! \($0)" }))
-            .joined(separator: "\n")
+        var previewLines: [String] = [
+            "Home: \(home.name)",
+            "Delete \(toDelete.count) automations:"
+        ]
+        previewLines.append(contentsOf: toDelete.map { "  - \($0.name)" })
+        previewLines.append("Enable \(toEnable.count) automations:")
+        previewLines.append(contentsOf: toEnable.map { "  + \($0.name)" })
+        previewLines.append("Delete \(scenesToDelete.count) empty scenes:")
+        previewLines.append(contentsOf: scenesToDelete.map { "  - \($0.name)" })
+        previewLines.append(contentsOf: lines)
+        if !problems.isEmpty {
+            previewLines.append("PROBLEMS (these items are skipped):")
+            previewLines.append(contentsOf: problems.map { "  ! \($0)" })
+        }
+        preview = previewLines.joined(separator: "\n")
         try? preview.write(to: docs.appendingPathComponent("homekit_cleanup_preview.txt"), atomically: true, encoding: .utf8)
         ready = true
     }
