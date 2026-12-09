@@ -446,3 +446,13 @@ intentionally control only some members or characteristics.
 This addition is read-only and does not modify HomeKit groups, scenes or
 triggers. It exports only groups exposed by the public HomeKit API for the
 selected home. Use the raw app export for UUID-based group analysis.
+
+### Audit group consistency
+
+After exporting the home with the updated Catalyst app, run from the repository root:
+
+```bash
+python3 scripts/audit_groups.py ~/Documents/homekit_export.json
+```
+
+The auditor requires only Python 3 and the raw app JSON, not the `homed` extraction or merge. It compares power-state characteristic UUIDs and reports partial group writes, mixed ON/OFF targets, empty groups, and members assigned to different rooms. It resolves referenced scenes by UUID and shows both scene-level findings and effective automation-level findings, including disabled automations. These are review candidates, not proof of errors; deliberately partial or cross-room groups are valid. It cannot infer an entirely omitted group, inspect opaque Shortcut workflows, verify runtime execution, or detect brightness/colour discrepancies. No HomeKit configuration or input files are modified.
