@@ -140,8 +140,8 @@ python3 build_cleanup_plan.py --export ../homekit_export.json -o homekit_cleanup
 The plan lists disabled automations, enabled automations with no trigger left, and empty user scenes that nothing else uses. Read and edit it, then:
 
 1. Copy it to `~/Documents/homekit_cleanup_plan.json`.
-2. In the app, click **1. Preview cleanup**. Each item is matched against the live home by `uniqueIdentifier` and name; anything renamed, missing, no longer empty, or still used by a kept automation is skipped and listed. The preview is also saved to `~/Documents/homekit_cleanup_preview.txt`.
-3. Click **2. Apply cleanup**. Results go to `~/Documents/homekit_cleanup_log.json`.
+2. In the app, click **Preview cleanup plan**. Each item is matched against the live home by `uniqueIdentifier` and name; anything renamed, missing, no longer empty, or still used by a kept automation is skipped and listed. The preview is also saved to `~/Documents/homekit_cleanup_preview.txt`.
+3. Click **Apply reviewed cleanup** and confirm the dialog. Results go to `~/Documents/homekit_cleanup_log.json`.
 
 Deletions can't be undone from the app. Your export is the record of what was there.
 
@@ -321,7 +321,7 @@ The merged JSON output contains every automation with full detail:
 ## Limitations
 
 ### Extraction
-- **Read-only** — Extraction only reads data. The optional cleanup in Step 5 is the one part that changes your home (it deletes or enables automations and deletes empty scenes).
+- **Read-only** — Extraction only reads data. The optional cleanup in Step 5 is the one part that changes your home (it deletes or enables automations, deletes empty scenes, or optionally removes empty service groups).
 - **macOS only** — The homed database is only accessible on macOS (not iOS). The Catalyst app runs on both.
 - **Full Disk Access required** — The homed database is TCC-protected. You must grant Full Disk Access to Terminal, or use the [snapshot app](#snapshot-app-no-full-disk-access-for-your-terminal) instead.
 - **Protobuf UUIDs unresolvable** — Device references inside shortcut workflows use an isolated UUID namespace. The scripts fall back to name-based matching.
@@ -456,3 +456,7 @@ python3 scripts/audit_groups.py ~/Documents/homekit_export.json
 ```
 
 The auditor requires only Python 3 and the raw app JSON, not the `homed` extraction or merge. It compares power-state characteristic UUIDs and reports partial group writes, mixed ON/OFF targets, empty groups, and members assigned to different rooms. It resolves referenced scenes by UUID and shows both scene-level findings and effective automation-level findings, including disabled automations. These are review candidates, not proof of errors; deliberately partial or cross-room groups are valid. It cannot infer an entirely omitted group, inspect opaque Shortcut workflows, verify runtime execution, or detect brightness/colour discrepancies. No HomeKit configuration or input files are modified.
+
+### Sweep empty service groups (optional, modifies Apple Home)
+
+In the rebuilt Catalyst app, click **Preview empty groups**. This mode scans the live selected home for zero-member `HMServiceGroup` objects; it does not read or apply `homekit_cleanup_plan.json`. Review the home name and the listed names and UUIDs. Click **Apply reviewed cleanup**, then confirm the dialog. Only the groups listed in the preview are eligible for removal; each is looked up again in the same home and skipped if missing, renamed, or no longer empty. Populated groups, accessories, automations and scenes are not edited by this sweep. The public HomeKit API performs the removal, and the existing cleanup preview and log files record the proposed and actual operations. Export again afterwards and rerun `audit_groups.py` to verify the result. HomeKit may reject a removal; failures are reported in the log. The emptiness check is not atomic with the removal request, so avoid editing groups concurrently.
