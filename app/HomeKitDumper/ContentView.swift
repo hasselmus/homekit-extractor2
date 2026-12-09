@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var exporter = HomeKitExporter()
     @StateObject private var cleaner = HomeKitCleaner()
+    @State private var confirmCleanup = false
 
     var body: some View {
         VStack(spacing: 20) {
@@ -60,14 +61,24 @@ struct ContentView: View {
 
             Divider().padding(.vertical, 8)
 
-            HStack(spacing: 12) {
-                Button("1. Preview cleanup") { cleaner.load() }
-                    .disabled(cleaner.busy)
-                Button("2. Apply cleanup") { cleaner.apply() }
+            VStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    Button("Preview cleanup plan") { cleaner.load() }
+                        .disabled(cleaner.busy)
+                    Button("Preview empty groups") { cleaner.load(emptyGroupsOnly: true) }
+                        .disabled(cleaner.busy)
+                }
+                Button("Apply reviewed cleanup") { confirmCleanup = true }
                     .disabled(!cleaner.ready || cleaner.busy)
                     .tint(.red)
             }
             .buttonStyle(.borderedProminent)
+            .confirmationDialog("Apply reviewed cleanup?", isPresented: $confirmCleanup, titleVisibility: .visible) {
+                Button("Apply cleanup", role: .destructive) { cleaner.apply() }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text(cleaner.confirmationMessage)
+            }
 
             ScrollView {
                 Text(cleaner.log.isEmpty ? cleaner.preview : cleaner.log)
