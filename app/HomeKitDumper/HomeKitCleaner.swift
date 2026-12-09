@@ -3,6 +3,7 @@ import HomeKit
 
 /// Applies an approved cleanup plan (~/Documents/homekit_cleanup_plan.json):
 /// delete listed automations, enable listed automations, delete listed empty scenes.
+/// Alternatively, preview and remove only empty service groups without a plan file.
 /// Every item is matched by uniqueIdentifier AND name against the live home.
 /// Nothing changes until apply() is called after the preview.
 @MainActor
@@ -17,6 +18,9 @@ final class HomeKitCleaner: NSObject, ObservableObject, HMHomeManagerDelegate {
     private var toDelete: [HMTrigger] = []
     private var toEnable: [HMTrigger] = []
     private var scenesToDelete: [HMActionSet] = []
+    private var groupsToDelete: [Item] = []
+    private var emptyGroupsOnly = false
+    private var awaitingPreview = false
 
     private struct Item: Decodable { let id: String; let name: String }
     private struct Plan: Decodable {
@@ -29,8 +33,26 @@ final class HomeKitCleaner: NSObject, ObservableObject, HMHomeManagerDelegate {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
     }
 
-    func load() {
+    var confirmationMessage: String {
+        let homeName = home?.name ?? "unknown home"
+        if emptyGroupsOnly {
+            return "Remove \(groupsToDelete.count) reviewed empty groups from \(homeName)? Populated groups, accessories, scenes and automations will not be edited."
+        }
+        return "Apply the reviewed cleanup plan to \(homeName)?"
+    }
+
+    func load(emptyGroupsOnly: Bool = false) {
+        guard !busy else { return }
+        ready = false
         busy = true
+        log = ""
+        home = nil
+        toDelete = []
+        toEnable = []
+        scenesToDelete = []
+        groupsToDelete = []
+        self.emptyGroupsOnly = emptyGroupsOnly
+        awaitingPreview = true
         preview = "Loading home..."
         manager = HMHomeManager()
         manager?.delegate = self
@@ -41,11 +63,33 @@ final class HomeKitCleaner: NSObject, ObservableObject, HMHomeManagerDelegate {
     }
 
     private func buildPreview(_ manager: HMHomeManager) {
+        guard self.manager === manager, awaitingPreview else { return }
+        awaitingPreview = false
         defer { busy = false }
         guard let home = manager.primaryHome ?? manager.homes.first else {
             preview = "No home found."; return
         }
         self.home = home
+        if emptyGroupsOnly {
+            let empty = home.serviceGroups.filter { $0.services.isEmpty }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            groupsToDelete = empty.map {
+                Item(id: $0.uniqueIdentifier.uuidString, name: $0.name)
+            }
+            var previewLines: [String] = [
+                "Home: \(home.name)",
+                "Empty groups to remove: \(groupsToDelete.count)",
+                "Only empty service groups will be removed."
+            ]
+            for item in groupsToDelete {
+                previewLines.append("  - \(item.name) [\(item.id)]")
+            }
+            previewLines.append("Populated groups retained: \(home.serviceGroups.count - empty.count)")
+            preview = previewLines.joined(separator: "\n")
+            try? preview.write(to: docs.appendingPathComponent("homekit_cleanup_preview.txt"), atomically: true, encoding: .utf8)
+            ready = !groupsToDelete.isEmpty
+            return
+        }
         let url = docs.appendingPathComponent("homekit_cleanup_plan.json")
         guard let data = try? Data(contentsOf: url),
               let plan = try? JSONDecoder().decode(Plan.self, from: data) else {
@@ -100,13 +144,16 @@ final class HomeKitCleaner: NSObject, ObservableObject, HMHomeManagerDelegate {
     }
 
     func apply() {
-        guard let home, ready else { return }
+        guard let home, ready, !busy else { return }
         ready = false
         busy = true
         Task { @MainActor in
             var results: [[String: String]] = []
-            @MainActor func record(_ action: String, _ name: String, _ error: Error?) {
-                results.append(["action": action, "name": name, "result": error.map { "error: \($0.localizedDescription)" } ?? "ok"])
+            @MainActor func record(_ action: String, _ name: String, _ error: Error?, skippedReason: String? = nil, id: String? = nil) {
+                let outcome = skippedReason.map { "skipped: \($0)" } ?? error.map { "error: \($0.localizedDescription)" } ?? "ok"
+                var entry = ["action": action, "name": name, "result": outcome]
+                if let id { entry["id"] = id }
+                results.append(entry)
                 log = results.map { "\($0["action"]!) \($0["name"]!): \($0["result"]!)" }.joined(separator: "\n")
             }
             for t in toEnable {
@@ -117,6 +164,25 @@ final class HomeKitCleaner: NSObject, ObservableObject, HMHomeManagerDelegate {
             }
             for s in scenesToDelete {
                 do { try await home.removeActionSet(s); record("delete scene", s.name, nil) } catch { record("delete scene", s.name, error) }
+            }
+            for item in groupsToDelete {
+                // Look up the approved UUID again in the same live home. Never delete
+                // a group that was renamed or gained members after the preview.
+                guard let liveHome = manager?.homes.first(where: { $0.uniqueIdentifier == home.uniqueIdentifier }),
+                      let group = liveHome.serviceGroups.first(where: { $0.uniqueIdentifier.uuidString == item.id }) else {
+                    record("delete empty group", item.name, nil, skippedReason: "home or group no longer available", id: item.id)
+                    continue
+                }
+                guard group.name == item.name, group.services.isEmpty else {
+                    record("delete empty group", item.name, nil, skippedReason: "renamed or no longer empty", id: item.id)
+                    continue
+                }
+                do {
+                    try await liveHome.removeServiceGroup(group)
+                    record("delete empty group", item.name, nil, id: item.id)
+                } catch {
+                    record("delete empty group", item.name, error, id: item.id)
+                }
             }
             if let data = try? JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted]) {
                 try? data.write(to: docs.appendingPathComponent("homekit_cleanup_log.json"), options: .atomic)
