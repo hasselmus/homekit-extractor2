@@ -63,22 +63,39 @@ struct ContentView: View {
 
             VStack(spacing: 12) {
                 HStack(spacing: 12) {
-                    Button("Preview cleanup plan") { cleaner.load() }
-                        .disabled(cleaner.busy)
-                    Button("Preview empty groups") { cleaner.load(emptyGroupsOnly: true) }
-                        .disabled(cleaner.busy)
+                    Button("Preview cleanup plan") {
+                        confirmCleanup = false
+                        cleaner.load()
+                    }
+                    .disabled(cleaner.busy)
+                    Button("Preview empty groups") {
+                        confirmCleanup = false
+                        cleaner.load(emptyGroupsOnly: true)
+                    }
+                    .disabled(cleaner.busy)
                 }
-                Button("Apply reviewed cleanup") { confirmCleanup = true }
-                    .disabled(!cleaner.ready || cleaner.busy)
-                    .tint(.red)
+
+                // Inline confirmation avoids modal/popover presentation on legacy
+                // Mac Catalyst systems. The first click never changes HomeKit.
+                if confirmCleanup && cleaner.ready && !cleaner.busy {
+                    Text(cleaner.confirmationMessage)
+                        .font(.callout)
+                        .multilineTextAlignment(.center)
+                    HStack(spacing: 12) {
+                        Button("Cancel") { confirmCleanup = false }
+                        Button("Confirm cleanup") {
+                            confirmCleanup = false
+                            cleaner.apply()
+                        }
+                        .tint(.red)
+                    }
+                } else {
+                    Button("Apply reviewed cleanup") { confirmCleanup = true }
+                        .disabled(!cleaner.ready || cleaner.busy)
+                        .tint(.red)
+                }
             }
             .buttonStyle(.borderedProminent)
-            .confirmationDialog("Apply reviewed cleanup?", isPresented: $confirmCleanup, titleVisibility: .visible) {
-                Button("Apply cleanup", role: .destructive) { cleaner.apply() }
-                Button("Cancel", role: .cancel) { }
-            } message: {
-                Text(cleaner.confirmationMessage)
-            }
 
             ScrollView {
                 Text(cleaner.log.isEmpty ? cleaner.preview : cleaner.log)
