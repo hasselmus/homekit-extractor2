@@ -96,6 +96,7 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
             "homeUniqueIdentifier": home.uniqueIdentifier.uuidString,
             "rooms": extractRooms(from: home),
             "accessories": extractAccessories(from: home),
+            "serviceGroups": extractServiceGroups(from: home),
             "scenes": extractScenes(from: home),
             "automations": extractAutomations(from: home)
         ]
@@ -109,6 +110,42 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
                 "name": room.name,
                 "uniqueIdentifier": room.uniqueIdentifier.uuidString,
                 "accessories": room.accessories.map { $0.name }
+            ]
+        }
+    }
+
+    // MARK: - Service Groups
+
+    /// Preserve actual service membership for UUID-based comparison with actions.
+    private func extractServiceGroups(from home: HMHome) -> [[String: Any]] {
+        return home.serviceGroups.map { group in
+            let services: [[String: Any]] = group.services.map { service in
+                let characteristics: [[String: Any]] = service.characteristics.map { characteristic in
+                    [
+                        "uniqueIdentifier": characteristic.uniqueIdentifier.uuidString,
+                        "characteristicType": characteristic.characteristicType,
+                        "localizedDescription": characteristic.localizedDescription
+                    ]
+                }
+                var member: [String: Any] = [
+                    "serviceName": service.name,
+                    "serviceType": service.serviceType,
+                    "serviceUniqueIdentifier": service.uniqueIdentifier.uuidString,
+                    "characteristics": characteristics
+                ]
+                if let accessory = service.accessory {
+                    member["accessoryName"] = accessory.name
+                    member["accessoryUniqueIdentifier"] = accessory.uniqueIdentifier.uuidString
+                    if let room = accessory.room {
+                        member["roomName"] = room.name
+                    }
+                }
+                return member
+            }
+            return [
+                "name": group.name,
+                "uniqueIdentifier": group.uniqueIdentifier.uuidString,
+                "services": services
             ]
         }
     }

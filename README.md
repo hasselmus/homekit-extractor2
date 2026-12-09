@@ -21,6 +21,7 @@ This project uses **two complementary extraction methods** and a **conversion pi
 A SwiftUI app using `HMHomeManager` that exports:
 - All accessories with full characteristic metadata (services, values, properties)
 - All rooms and zones
+- Service groups with their member service, accessory and characteristic UUIDs
 - All scenes with their complete action lists
 - All automations — triggers, conditions, predicates, and actions
 - For shortcut automations: marks them as `isLikelyShortcut: true` (but can't see inside)
@@ -424,3 +425,24 @@ Everything above works without AI. The scripts are self-contained Python with no
 - [FibaroHomeKitTool](https://github.com/nicorz74/FibaroHomeKitTool) — Inspiration for NSPredicate decomposition
 - Built with [Claude Code](https://docs.anthropic.com/en/docs/claude-code) by Anthropic — AI coding agent that handled the reverse engineering, protobuf decoding, and automation conversion
 - Contributors to the macOS 26 and 27 fixes: [Djoko-cli](https://github.com/Djoko-cli) (#5, runtime schema resolution and OPACK decoding), [mattsign](https://github.com/mattsign) (#1, HomeKit entitlements and JSON sanitizing in the app), [tarekrached](https://github.com/tarekrached) (#2, accessory inventory export; #4, characteristic resolution by service and instance id; scenes export), [jkossis](https://github.com/jkossis) (#6, Shortcut step parameters and YAML quoting), [banagale](https://github.com/banagale) (#7, optional Apple Home cleanup, and merge testing on macOS 27.2.1)
+
+
+## Service group export (homekit-extractor2)
+
+The Catalyst app includes a top-level `serviceGroups` array in `homekit_export.json`.
+Each group has `name`, `uniqueIdentifier`, and `services`. Each member includes
+`serviceName`, `serviceType`, `serviceUniqueIdentifier`, and `characteristics`
+(each with `uniqueIdentifier`, `characteristicType`, and `localizedDescription`).
+When the parent accessory is available, the member also includes `accessoryName`,
+`accessoryUniqueIdentifier`, and `roomName` (if assigned).
+
+These IDs are in the same API namespace as the existing scene and automation
+characteristic-write actions. Compare member `serviceUniqueIdentifier` and
+characteristic `uniqueIdentifier` with action `serviceUniqueIdentifier` and
+`characteristicUniqueIdentifier` to identify incomplete or inconsistent group
+coverage. Partial coverage is not necessarily a fault: an action set may
+intentionally control only some members or characteristics.
+
+This addition is read-only and does not modify HomeKit groups, scenes or
+triggers. It exports only groups exposed by the public HomeKit API for the
+selected home. Use the raw app export for UUID-based group analysis.
