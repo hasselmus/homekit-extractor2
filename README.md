@@ -141,7 +141,7 @@ The plan lists disabled automations, enabled automations with no trigger left, a
 
 1. Copy it to `~/Documents/homekit_cleanup_plan.json`.
 2. In the app, click **Preview cleanup plan**. Each item is matched against the live home by `uniqueIdentifier` and name; anything renamed, missing, no longer empty, or still used by a kept automation is skipped and listed. The preview is also saved to `~/Documents/homekit_cleanup_preview.txt`.
-3. Click **Apply reviewed cleanup** and confirm the dialog. Results go to `~/Documents/homekit_cleanup_log.json`.
+3. Click **Apply reviewed cleanup** and click **Confirm cleanup** in the inline confirmation. Results go to `~/Documents/homekit_cleanup_log.json`.
 
 Deletions can't be undone from the app. Your export is the record of what was there.
 
@@ -459,4 +459,4 @@ The auditor requires only Python 3 and the raw app JSON, not the `homed` extract
 
 ### Sweep empty service groups (optional, modifies Apple Home)
 
-In the rebuilt Catalyst app, click **Preview empty groups**. This mode scans the live selected home for zero-member `HMServiceGroup` objects; it does not read or apply `homekit_cleanup_plan.json`. Review the home name and the listed names and UUIDs. Click **Apply reviewed cleanup**, then confirm the dialog. Only the groups listed in the preview are eligible for removal; each is looked up again in the same home and skipped if missing, renamed, or no longer empty. Populated groups, accessories, automations and scenes are not edited by this sweep. The public HomeKit API performs the removal, and the existing cleanup preview and log files record the proposed and actual operations. Export again afterwards and rerun `audit_groups.py` to verify the result. HomeKit may reject a removal; failures are reported in the log. The emptiness check is not atomic with the removal request, so avoid editing groups concurrently.
+In the rebuilt Catalyst app, click **Preview empty groups**. This mode scans the live selected home for zero-member `HMServiceGroup` objects; it does not read or apply `homekit_cleanup_plan.json`. Review the home name and the listed names and UUIDs. Click **Apply reviewed cleanup**, then click **Confirm cleanup** in the inline confirmation. Only the groups listed in the preview are eligible for removal; each is looked up again in the same home and skipped if missing, renamed, or no longer empty. Populated groups, accessories, automations and scenes are not edited by this sweep. The public HomeKit API performs the removal, and the existing cleanup preview and log files record the proposed and actual operations. Export again afterwards and rerun `audit_groups.py` to verify the result. HomeKit may reject a removal; failures are reported in the log. The emptiness check is not atomic with the removal request, so avoid editing groups concurrently.
