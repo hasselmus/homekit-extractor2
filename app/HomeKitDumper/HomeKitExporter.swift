@@ -75,13 +75,15 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
     private func buildSceneLookup(from home: HMHome) {
         sceneLookup = [:]
         for actionSet in home.actionSets {
+            // A scene without an ID cannot be safely cross-referenced.
+            guard let id = safeUUID(of: actionSet) else { continue }
             let data: [String: Any] = [
                 "name": actionSet.name,
-                "uniqueIdentifier": actionSet.uniqueIdentifier.uuidString,
+                "uniqueIdentifier": id.uuidString,
                 "actionSetType": actionSetTypeString(actionSet.actionSetType),
                 "actions": extractActions(from: actionSet)
             ]
-            sceneLookup[actionSet.uniqueIdentifier] = data
+            sceneLookup[id] = data
         }
     }
 
@@ -90,27 +92,29 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
     private func extractAllData(from home: HMHome) -> [String: Any] {
         let formatter = ISO8601DateFormatter()
 
-        return [
+        var data: [String: Any] = [
             "exportDate": formatter.string(from: Date()),
             "homeName": home.name,
-            "homeUniqueIdentifier": home.uniqueIdentifier.uuidString,
             "rooms": extractRooms(from: home),
             "accessories": extractAccessories(from: home),
             "serviceGroups": extractServiceGroups(from: home),
             "scenes": extractScenes(from: home),
             "automations": extractAutomations(from: home)
         ]
+        recordUUID(of: home, key: "homeUniqueIdentifier", in: &data)
+        return data
     }
 
     // MARK: - Rooms
 
     private func extractRooms(from home: HMHome) -> [[String: Any]] {
         return home.rooms.map { room in
-            [
+            var data: [String: Any] = [
                 "name": room.name,
-                "uniqueIdentifier": room.uniqueIdentifier.uuidString,
                 "accessories": room.accessories.map { $0.name }
             ]
+            recordUUID(of: room, in: &data)
+            return data
         }
     }
 
@@ -121,32 +125,34 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
         return home.serviceGroups.map { group in
             let services: [[String: Any]] = group.services.map { service in
                 let characteristics: [[String: Any]] = service.characteristics.map { characteristic in
-                    [
-                        "uniqueIdentifier": characteristic.uniqueIdentifier.uuidString,
+                    var data: [String: Any] = [
                         "characteristicType": characteristic.characteristicType,
                         "localizedDescription": characteristic.localizedDescription
                     ]
+                    recordUUID(of: characteristic, in: &data)
+                    return data
                 }
                 var member: [String: Any] = [
                     "serviceName": service.name,
                     "serviceType": service.serviceType,
-                    "serviceUniqueIdentifier": service.uniqueIdentifier.uuidString,
                     "characteristics": characteristics
                 ]
+                recordUUID(of: service, key: "serviceUniqueIdentifier", in: &member)
                 if let accessory = service.accessory {
                     member["accessoryName"] = accessory.name
-                    member["accessoryUniqueIdentifier"] = accessory.uniqueIdentifier.uuidString
+                    recordUUID(of: accessory, key: "accessoryUniqueIdentifier", in: &member)
                     if let room = accessory.room {
                         member["roomName"] = room.name
                     }
                 }
                 return member
             }
-            return [
+            var data: [String: Any] = [
                 "name": group.name,
-                "uniqueIdentifier": group.uniqueIdentifier.uuidString,
                 "services": services
             ]
+            recordUUID(of: group, in: &data)
+            return data
         }
     }
 
@@ -156,7 +162,6 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
         return home.accessories.map { accessory in
             var dict: [String: Any] = [
                 "name": accessory.name,
-                "uniqueIdentifier": accessory.uniqueIdentifier.uuidString,
                 "isReachable": accessory.isReachable,
                 "category": [
                     "categoryType": accessory.category.categoryType,
@@ -164,6 +169,7 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
                 ] as [String: Any],
                 "services": extractServices(from: accessory)
             ]
+            recordUUID(of: accessory, in: &dict)
 
             if let room = accessory.room {
                 dict["roomName"] = room.name
@@ -184,13 +190,14 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
 
     private func extractServices(from accessory: HMAccessory) -> [[String: Any]] {
         return accessory.services.map { service in
-            [
+            var data: [String: Any] = [
                 "name": service.name,
                 "serviceType": service.serviceType,
                 "localizedDescription": service.localizedDescription,
-                "uniqueIdentifier": service.uniqueIdentifier.uuidString,
                 "characteristics": extractCharacteristics(from: service)
-            ] as [String: Any]
+            ]
+            recordUUID(of: service, in: &data)
+            return data
         }
     }
 
@@ -199,9 +206,9 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
             var dict: [String: Any] = [
                 "localizedDescription": char.localizedDescription,
                 "characteristicType": char.characteristicType,
-                "properties": char.properties,
-                "uniqueIdentifier": char.uniqueIdentifier.uuidString
+                "properties": char.properties
             ]
+            recordUUID(of: char, in: &dict)
 
             if let value = char.value {
                 dict["value"] = sanitizeValue(value)
@@ -231,13 +238,14 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
 
     private func extractScenes(from home: HMHome) -> [[String: Any]] {
         return home.actionSets.map { actionSet in
-            [
+            var data: [String: Any] = [
                 "name": actionSet.name,
-                "uniqueIdentifier": actionSet.uniqueIdentifier.uuidString,
                 "actionSetType": actionSetTypeString(actionSet.actionSetType),
                 "actionCount": actionSet.actions.count,
                 "actions": extractActions(from: actionSet)
-            ] as [String: Any]
+            ]
+            recordUUID(of: actionSet, in: &data)
+            return data
         }
     }
 
@@ -266,16 +274,16 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
                 dict["targetValue"] = sanitizeValue(charAction.targetValue)
                 dict["characteristic"] = charAction.characteristic.localizedDescription
                 dict["characteristicType"] = charAction.characteristic.characteristicType
-                dict["characteristicUniqueIdentifier"] = charAction.characteristic.uniqueIdentifier.uuidString
+                recordUUID(of: charAction.characteristic, key: "characteristicUniqueIdentifier", in: &dict)
 
                 if let service = charAction.characteristic.service {
                     dict["serviceName"] = service.name
                     dict["serviceType"] = service.serviceType
-                    dict["serviceUniqueIdentifier"] = service.uniqueIdentifier.uuidString
+                    recordUUID(of: service, key: "serviceUniqueIdentifier", in: &dict)
 
                     if let accessory = service.accessory {
                         dict["accessoryName"] = accessory.name
-                        dict["accessoryUniqueIdentifier"] = accessory.uniqueIdentifier.uuidString
+                        recordUUID(of: accessory, key: "accessoryUniqueIdentifier", in: &dict)
                         if let room = accessory.room {
                             dict["roomName"] = room.name
                         }
@@ -307,7 +315,7 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
             }
 
             // Always capture the uniqueIdentifier if available via KVC
-            if let uid = safeValue(forKey: "uniqueIdentifier", on: action as NSObject) as? UUID {
+            if let uid = safeUUID(of: action as NSObject) {
                 dict["uniqueIdentifier"] = uid.uuidString
             }
 
@@ -321,12 +329,13 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
         return home.triggers.map { trigger in
             var dict: [String: Any] = [
                 "name": trigger.name,
-                "uniqueIdentifier": trigger.uniqueIdentifier.uuidString,
                 "enabled": trigger.isEnabled,
                 "lastFireDate": trigger.lastFireDate.map {
                     ISO8601DateFormatter().string(from: $0)
                 } as Any
             ]
+
+            recordUUID(of: trigger, in: &dict)
 
             // Extract action sets with scene cross-referencing
             dict["actionSets"] = trigger.actionSets.map { actionSet in
@@ -366,11 +375,12 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
     private func extractActionSetForAutomation(_ actionSet: HMActionSet) -> [String: Any] {
         var asDict: [String: Any] = [
             "name": actionSet.name,
-            "uniqueIdentifier": actionSet.uniqueIdentifier.uuidString,
             "actionSetType": actionSetTypeString(actionSet.actionSetType),
             "actionCount": actionSet.actions.count,
             "actions": extractActions(from: actionSet)
         ]
+
+        let id = recordUUID(of: actionSet, in: &asDict)
 
         // If this action set is trigger-owned (inline), check if it references
         // any named scene by name match. Also if it's NOT trigger-owned, it IS
@@ -378,7 +388,7 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
         if actionSet.actionSetType != HMActionSetTypeTriggerOwned {
             asDict["isSceneReference"] = true
             // Include the resolved scene data so the automation JSON is self-contained
-            if let sceneData = sceneLookup[actionSet.uniqueIdentifier] {
+            if let id = id, let sceneData = sceneLookup[id] {
                 asDict["resolvedScene"] = sceneData
             }
         }
@@ -419,15 +429,15 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
     private func extractEvents(_ events: [HMEvent]) -> [[String: Any]] {
         return events.map { event -> [String: Any] in
             var dict: [String: Any] = [
-                "uniqueIdentifier": event.uniqueIdentifier.uuidString,
                 "eventClass": String(describing: type(of: event))
             ]
+            recordUUID(of: event, in: &dict)
 
             if let charEvent = event as? HMCharacteristicEvent<NSCopying> {
                 dict["eventType"] = "characteristic"
                 dict["characteristic"] = charEvent.characteristic.localizedDescription
                 dict["characteristicType"] = charEvent.characteristic.characteristicType
-                dict["characteristicUniqueIdentifier"] = charEvent.characteristic.uniqueIdentifier.uuidString
+                recordUUID(of: charEvent.characteristic, key: "characteristicUniqueIdentifier", in: &dict)
 
                 if let triggerValue = charEvent.triggerValue {
                     dict["triggerValue"] = sanitizeValue(triggerValue)
@@ -438,7 +448,7 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
                     dict["serviceType"] = service.serviceType
                     if let accessory = service.accessory {
                         dict["accessoryName"] = accessory.name
-                        dict["accessoryUniqueIdentifier"] = accessory.uniqueIdentifier.uuidString
+                        recordUUID(of: accessory, key: "accessoryUniqueIdentifier", in: &dict)
                         if let room = accessory.room {
                             dict["roomName"] = room.name
                         }
@@ -690,6 +700,29 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
     /// Uses an ObjC helper that catches NSUndefinedKeyException.
     private func safeValue(forKey key: String, on obj: NSObject) -> Any? {
         return SafeKVCReader.value(forKey: key, on: obj)
+    }
+
+    /// HomeKit declares uniqueIdentifier nonnull, but some macOS versions can
+    /// return nil for unresolved references (notably characteristic events).
+    /// Read the Objective-C value through our nullable KVC wrapper BEFORE
+    /// attempting the Swift UUID bridge, which would otherwise trap on nil.
+    private func safeUUID(of object: NSObject) -> UUID? {
+        return safeValue(forKey: "uniqueIdentifier", on: object) as? UUID
+    }
+
+    /// Keep the original UUID string and field name when available. Otherwise,
+    /// retain the record with a diagnostic; do not invent an ID or drop an event.
+    @discardableResult
+    private func recordUUID(of object: NSObject, key: String = "uniqueIdentifier",
+                            in fields: inout [String: Any]) -> UUID? {
+        if let id = safeUUID(of: object) {
+            fields[key] = id.uuidString
+            return id
+        }
+        var missing = fields["_missingUUIDFields"] as? [String] ?? []
+        missing.append(key)
+        fields["_missingUUIDFields"] = missing
+        return nil
     }
 
     /// Deep sanitize that handles complex nested objects from runtime extraction.
