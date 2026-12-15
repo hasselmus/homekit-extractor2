@@ -3,38 +3,67 @@ import HomeKit
 import CoreLocation
 import ObjectiveC
 
+/// Resolve strictly by UUID, never by display name or primary-home fallback.
+/// The nullable Objective-C reader also avoids a Swift UUID bridge trap if
+/// an OS release supplies an incomplete HomeKit object.
+enum HomeKitHomeLookup {
+    static func id(of object: NSObject) -> UUID? {
+        SafeKVCReader.value(forKey: "uniqueIdentifier", on: object) as? UUID
+    }
+
+    static func home(in manager: HMHomeManager, id: UUID) -> HMHome? {
+        manager.homes.first { Self.id(of: $0) == id }
+    }
+}
+
 class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
     @Published var statusMessage = "Ready to export"
     @Published var isExporting = false
     @Published var outputFilePath: String?
 
     private var homeManager: HMHomeManager?
+    private var requestedHomeID: UUID?
+    private var awaitingExport = false
 
     /// Lookup table: actionSet UUID -> scene data (built once per export)
     private var sceneLookup: [UUID: [String: Any]] = [:]
 
-    func startExport() {
+    func startExport(homeID: UUID) {
+        guard !isExporting else { return }
         isExporting = true
-        statusMessage = "Initializing HomeKit..."
+        statusMessage = "Initializing selected home..."
         outputFilePath = nil
+        requestedHomeID = homeID
+        awaitingExport = true
         homeManager = HMHomeManager()
         homeManager?.delegate = self
+    }
+
+    func resetStatus() {
+        guard !isExporting else { return }
+        statusMessage = "Ready to export"
+        outputFilePath = nil
     }
 
     // MARK: - HMHomeManagerDelegate
 
     func homeManagerDidUpdateHomes(_ manager: HMHomeManager) {
-        guard let home = manager.primaryHome ?? manager.homes.first else {
-            DispatchQueue.main.async {
-                self.statusMessage = "No HomeKit home found. Make sure you have a home configured and granted access."
-                self.isExporting = false
-            }
+        DispatchQueue.main.async {
+            self.beginExport(manager)
+        }
+    }
+
+    private func beginExport(_ manager: HMHomeManager) {
+        guard homeManager === manager, awaitingExport else { return }
+        awaitingExport = false
+        guard let homeID = requestedHomeID,
+              let home = HomeKitHomeLookup.home(in: manager, id: homeID) else {
+            statusMessage = "Selected home is unavailable. Select it again and retry."
+            isExporting = false
             return
         }
 
-        DispatchQueue.main.async {
-            self.statusMessage = "Found home: \(home.name). Extracting data..."
-        }
+        statusMessage = "Found home: \(home.name). Extracting data..."
 
         DispatchQueue.global(qos: .userInitiated).async {
             // Build scene lookup table first so automations can cross-reference
@@ -47,7 +76,7 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
                     withJSONObject: data,
                     options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed]
                 )
-                let filePath = self.saveToDocuments(data: jsonData, filename: "homekit_export.json")
+                let filePath = try self.saveToDocuments(data: jsonData, filename: "homekit_export.json")
 
                 let automationCount = (data["automations"] as? [Any])?.count ?? 0
                 let sceneCount = (data["scenes"] as? [Any])?.count ?? 0
@@ -923,18 +952,11 @@ class HomeKitExporter: NSObject, ObservableObject, HMHomeManagerDelegate {
         }
     }
 
-    private func saveToDocuments(data: Data, filename: String) -> String {
+    private func saveToDocuments(data: Data, filename: String) throws -> String {
         let documentsURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
         let fileURL = documentsURL.appendingPathComponent(filename)
-
-        do {
-            try data.write(to: fileURL, options: .atomic)
-        } catch {
-            DispatchQueue.main.async {
-                self.statusMessage = "Failed to write file: \(error.localizedDescription)"
-            }
-        }
-
+        // Do not report a previous home's file as a successful new export.
+        try data.write(to: fileURL, options: .atomic)
         return fileURL.path
     }
 }
