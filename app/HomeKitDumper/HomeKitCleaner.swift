@@ -15,6 +15,7 @@ final class HomeKitCleaner: NSObject, ObservableObject, HMHomeManagerDelegate {
 
     private var manager: HMHomeManager?
     private var home: HMHome?
+    private var requestedHomeID: UUID?
     private var toDelete: [HMTrigger] = []
     private var toEnable: [HMTrigger] = []
     private var scenesToDelete: [HMActionSet] = []
@@ -24,6 +25,8 @@ final class HomeKitCleaner: NSObject, ObservableObject, HMHomeManagerDelegate {
 
     private struct Item: Decodable { let id: String; let name: String }
     private struct Plan: Decodable {
+        let homeUniqueIdentifier: String?
+        let homeName: String?
         let deleteTriggers: [Item]
         let enableTriggers: [Item]
         let deleteEmptyScenes: [Item]
@@ -41,19 +44,34 @@ final class HomeKitCleaner: NSObject, ObservableObject, HMHomeManagerDelegate {
         return "Apply the reviewed cleanup plan to \(homeName)?"
     }
 
-    func load(emptyGroupsOnly: Bool = false) {
-        guard !busy else { return }
+    /// Discard eligibility and all retained targets whenever the UI changes
+    /// homes, including a selection disappearing during discovery. An apply
+    /// already in progress cannot be cancelled by changing the UI.
+    func invalidateReview() {
+        guard !busy || awaitingPreview else { return }
+        awaitingPreview = false
         ready = false
-        busy = true
-        log = ""
+        busy = false
+        manager?.delegate = nil
+        manager = nil
         home = nil
+        requestedHomeID = nil
         toDelete = []
         toEnable = []
         scenesToDelete = []
         groupsToDelete = []
+        preview = ""
+        log = ""
+    }
+
+    func load(homeID: UUID, emptyGroupsOnly: Bool = false) {
+        guard !busy else { return }
+        invalidateReview()
+        busy = true
+        requestedHomeID = homeID
         self.emptyGroupsOnly = emptyGroupsOnly
         awaitingPreview = true
-        preview = "Loading home..."
+        preview = "Loading selected home..."
         manager = HMHomeManager()
         manager?.delegate = self
     }
@@ -66,8 +84,10 @@ final class HomeKitCleaner: NSObject, ObservableObject, HMHomeManagerDelegate {
         guard self.manager === manager, awaitingPreview else { return }
         awaitingPreview = false
         defer { busy = false }
-        guard let home = manager.primaryHome ?? manager.homes.first else {
-            preview = "No home found."; return
+        guard let homeID = requestedHomeID,
+              let home = HomeKitHomeLookup.home(in: manager, id: homeID) else {
+            preview = "Selected home is unavailable. Select it again and retry."
+            return
         }
         self.home = home
         if emptyGroupsOnly {
@@ -94,6 +114,20 @@ final class HomeKitCleaner: NSObject, ObservableObject, HMHomeManagerDelegate {
         guard let data = try? Data(contentsOf: url),
               let plan = try? JSONDecoder().decode(Plan.self, from: data) else {
             preview = "Plan not found or unreadable at \(url.path)"; return
+        }
+        // New plans are scoped to the exported home's UUID. A legacy plan
+        // without a home UUID must not be used in a multi-home account.
+        if let planHomeID = plan.homeUniqueIdentifier {
+            guard UUID(uuidString: planHomeID) == homeID else {
+                preview = "Plan belongs to \(plan.homeName ?? "another home"), not the selected home \(home.name). Re-export and rebuild the plan."
+                return
+            }
+        } else if manager.homes.count != 1 {
+            preview = "This legacy plan has no home identifier. Export the selected home and rebuild the cleanup plan."
+            return
+        } else if let planHomeName = plan.homeName, planHomeName != home.name {
+            preview = "Plan names a different home. Export the selected home and rebuild the cleanup plan."
+            return
         }
         let triggers = Dictionary(uniqueKeysWithValues: home.triggers.map { ($0.uniqueIdentifier.uuidString, $0) })
         let sets = Dictionary(uniqueKeysWithValues: home.actionSets.map { ($0.uniqueIdentifier.uuidString, $0) })
@@ -140,18 +174,28 @@ final class HomeKitCleaner: NSObject, ObservableObject, HMHomeManagerDelegate {
         }
         preview = previewLines.joined(separator: "\n")
         try? preview.write(to: docs.appendingPathComponent("homekit_cleanup_preview.txt"), atomically: true, encoding: .utf8)
-        ready = true
+        ready = !toDelete.isEmpty || !toEnable.isEmpty || !scenesToDelete.isEmpty
     }
 
-    func apply() {
-        guard let home, ready, !busy else { return }
+    func apply(homeID: UUID) {
+        guard ready, !busy else { return }
+        // Verify the exact reviewed home again at confirmation. Never fall
+        // back to the primary (or any other) home if it has disappeared.
+        guard requestedHomeID == homeID,
+              let manager = manager,
+              let home = HomeKitHomeLookup.home(in: manager, id: homeID) else {
+            invalidateReview()
+            preview = "The reviewed home is no longer selected or available. Run a new preview."
+            return
+        }
         ready = false
         busy = true
         Task { @MainActor in
             var results: [[String: String]] = []
             @MainActor func record(_ action: String, _ name: String, _ error: Error?, skippedReason: String? = nil, id: String? = nil) {
                 let outcome = skippedReason.map { "skipped: \($0)" } ?? error.map { "error: \($0.localizedDescription)" } ?? "ok"
-                var entry = ["action": action, "name": name, "result": outcome]
+                var entry = ["action": action, "name": name, "result": outcome,
+                             "homeName": home.name, "homeUniqueIdentifier": homeID.uuidString]
                 if let id { entry["id"] = id }
                 results.append(entry)
                 log = results.map { "\($0["action"]!) \($0["name"]!): \($0["result"]!)" }.joined(separator: "\n")
@@ -168,7 +212,7 @@ final class HomeKitCleaner: NSObject, ObservableObject, HMHomeManagerDelegate {
             for item in groupsToDelete {
                 // Look up the approved UUID again in the same live home. Never delete
                 // a group that was renamed or gained members after the preview.
-                guard let liveHome = manager?.homes.first(where: { $0.uniqueIdentifier == home.uniqueIdentifier }),
+                guard let liveHome = HomeKitHomeLookup.home(in: manager, id: homeID),
                       let group = liveHome.serviceGroups.first(where: { $0.uniqueIdentifier.uuidString == item.id }) else {
                     record("delete empty group", item.name, nil, skippedReason: "home or group no longer available", id: item.id)
                     continue
