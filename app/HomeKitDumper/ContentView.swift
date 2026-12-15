@@ -1,9 +1,72 @@
 import SwiftUI
+import HomeKit
 
+@MainActor
+final class HomeKitHomeSelection: NSObject, ObservableObject, HMHomeManagerDelegate {
+    struct Choice: Identifiable {
+        let id: UUID
+        let title: String
+    }
+
+    @Published private(set) var choices: [Choice] = []
+    @Published private(set) var selectedHomeID: UUID?
+    @Published private(set) var loading = true
+    private var manager: HMHomeManager?
+
+    func load() {
+        guard manager == nil else { return }
+        loading = true
+        manager = HMHomeManager()
+        manager?.delegate = self
+    }
+
+    func retry() {
+        manager?.delegate = nil
+        manager = nil
+        load()
+    }
+
+    func select(_ id: UUID) {
+        guard choices.contains(where: { $0.id == id }) else { return }
+        selectedHomeID = id
+    }
+
+    nonisolated func homeManagerDidUpdateHomes(_ manager: HMHomeManager) {
+        Task { @MainActor in
+            guard self.manager === manager else { return }
+            let initialLoad = self.loading
+            let available = manager.homes.compactMap { home -> (UUID, String)? in
+                guard let id = HomeKitHomeLookup.id(of: home) else { return nil }
+                return (id, home.name)
+            }
+            self.choices = available.map { item in
+                let duplicateName = available.filter { $0.1 == item.1 }.count > 1
+                let title = duplicateName ? "\(item.1) [\(item.0.uuidString.suffix(8))]" : item.1
+                return Choice(id: item.0, title: title)
+            }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+
+            if let selected = self.selectedHomeID {
+                if !self.choices.contains(where: { $0.id == selected }) {
+                    // A vanished home must never cause a switch to another home.
+                    self.selectedHomeID = nil
+                }
+            } else if initialLoad, manager.homes.count == 1, self.choices.count == 1 {
+                self.selectedHomeID = self.choices.first?.id
+            }
+            self.loading = false
+        }
+    }
+}
+
+@MainActor
 struct ContentView: View {
     @StateObject private var exporter = HomeKitExporter()
     @StateObject private var cleaner = HomeKitCleaner()
+    @StateObject private var homes = HomeKitHomeSelection()
     @State private var confirmCleanup = false
+
+    private var operationBusy: Bool { exporter.isExporting || cleaner.busy }
+    private var canStart: Bool { homes.selectedHomeID != nil && !operationBusy }
 
     var body: some View {
         VStack(spacing: 20) {
@@ -18,18 +81,58 @@ struct ContentView: View {
                 .multilineTextAlignment(.center)
                 .padding(.horizontal)
 
+            VStack(spacing: 8) {
+                Text("Home")
+                    .font(.headline)
+                if homes.loading {
+                    ProgressView("Loading homes…")
+                } else if homes.choices.isEmpty {
+                    Text("No accessible HomeKit homes found.")
+                        .foregroundColor(.secondary)
+                    Button("Retry") { homes.retry() }
+                } else {
+                    // Inline buttons avoid popover presentation on legacy Catalyst Macs.
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(homes.choices) { choice in
+                                Button {
+                                    homes.select(choice.id)
+                                } label: {
+                                    Label(choice.title,
+                                          systemImage: homes.selectedHomeID == choice.id
+                                            ? "checkmark.circle.fill" : "circle")
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(operationBusy)
+                            }
+                        }
+                    }
+                    .frame(height: 44)
+                    if homes.selectedHomeID == nil {
+                        Text("Select the home to export or clean up.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 40)
+            .disabled(operationBusy)
+
             Button(action: {
-                exporter.startExport()
+                guard let id = homes.selectedHomeID else { return }
+                confirmCleanup = false
+                cleaner.invalidateReview()
+                exporter.startExport(homeID: id)
             }) {
                 Text("Export HomeKit Data")
                     .font(.title2)
                     .padding()
                     .frame(maxWidth: .infinity)
-                    .background(exporter.isExporting ? Color.gray : Color.blue)
+                    .background(canStart ? Color.blue : Color.gray)
                     .foregroundColor(.white)
                     .cornerRadius(12)
             }
-            .disabled(exporter.isExporting)
+            .disabled(!canStart)
             .padding(.horizontal, 40)
 
             if exporter.isExporting {
@@ -65,19 +168,21 @@ struct ContentView: View {
                 HStack(spacing: 12) {
                     Button("Preview cleanup plan") {
                         confirmCleanup = false
-                        cleaner.load()
+                        guard let id = homes.selectedHomeID else { return }
+                        cleaner.load(homeID: id)
                     }
-                    .disabled(cleaner.busy)
+                    .disabled(!canStart)
                     Button("Preview empty groups") {
                         confirmCleanup = false
-                        cleaner.load(emptyGroupsOnly: true)
+                        guard let id = homes.selectedHomeID else { return }
+                        cleaner.load(homeID: id, emptyGroupsOnly: true)
                     }
-                    .disabled(cleaner.busy)
+                    .disabled(!canStart)
                 }
 
                 // Inline confirmation avoids modal/popover presentation on legacy
                 // Mac Catalyst systems. The first click never changes HomeKit.
-                if confirmCleanup && cleaner.ready && !cleaner.busy {
+                if confirmCleanup && cleaner.ready && canStart {
                     Text(cleaner.confirmationMessage)
                         .font(.callout)
                         .multilineTextAlignment(.center)
@@ -85,13 +190,14 @@ struct ContentView: View {
                         Button("Cancel") { confirmCleanup = false }
                         Button("Confirm cleanup") {
                             confirmCleanup = false
-                            cleaner.apply()
+                            guard let id = homes.selectedHomeID else { return }
+                            cleaner.apply(homeID: id)
                         }
                         .tint(.red)
                     }
                 } else {
                     Button("Apply reviewed cleanup") { confirmCleanup = true }
-                        .disabled(!cleaner.ready || cleaner.busy)
+                        .disabled(!cleaner.ready || !canStart)
                         .tint(.red)
                 }
             }
@@ -109,5 +215,11 @@ struct ContentView: View {
             Spacer()
         }
         .padding()
+        .onAppear { homes.load() }
+        .onChange(of: homes.selectedHomeID) { _ in
+            confirmCleanup = false
+            cleaner.invalidateReview()
+            exporter.resetStatus()
+        }
     }
 }
