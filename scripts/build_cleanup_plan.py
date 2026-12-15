@@ -8,8 +8,9 @@ scenes that no longer control anything.
 
 The plan is plain JSON. Read it, edit it, then copy it to
 ~/Documents/homekit_cleanup_plan.json and use "Preview cleanup" / "Apply
-cleanup" in the app. The app re-checks every item against the live home by
-uniqueIdentifier AND name, and skips anything that changed.
+cleanup" in the app. The plan carries the exported home's UUID when present.
+The app refuses a plan for a different home and re-checks every item against
+the live home by uniqueIdentifier AND name, skipping anything that changed.
 
 Selected by default:
   deleteTriggers     disabled automations, plus enabled event automations that
@@ -43,6 +44,8 @@ def build_plan(export: dict, keep: set[str] | None = None, enable: set[str] | No
     keep = keep or set()
     enable = enable or set()
     autos = export.get("automations", [])
+    if "homeUniqueIdentifier" in export.get("_missingUUIDFields", []):
+        raise ValueError("the export has no resolved home UUID; re-export before building a cleanup plan")
     # A missing characteristic UUID is diagnostic data, not an empty trigger.
     # But missing automation/scene identities make a cleanup plan unsafe: we
     # cannot reliably target objects or determine which scenes are still used.
@@ -90,7 +93,15 @@ def build_plan(export: dict, keep: set[str] | None = None, enable: set[str] | No
                     and s.get("uniqueIdentifier") not in in_use):
                 scenes.append({"id": s["uniqueIdentifier"], "name": s.get("name", "")})
 
-    return {"deleteTriggers": delete, "enableTriggers": turn_on, "deleteEmptyScenes": scenes}
+    plan = {"deleteTriggers": delete, "enableTriggers": turn_on, "deleteEmptyScenes": scenes}
+    # Keep plans from older exports readable for single-home installations,
+    # but never invent a scope for them. The app refuses unscoped plans if
+    # more than one home is configured.
+    if export.get("homeUniqueIdentifier"):
+        plan["homeUniqueIdentifier"] = export["homeUniqueIdentifier"]
+    if export.get("homeName"):
+        plan["homeName"] = export["homeName"]
+    return plan
 
 
 def main() -> int:
