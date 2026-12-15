@@ -43,6 +43,23 @@ def build_plan(export: dict, keep: set[str] | None = None, enable: set[str] | No
     keep = keep or set()
     enable = enable or set()
     autos = export.get("automations", [])
+    # A missing characteristic UUID is diagnostic data, not an empty trigger.
+    # But missing automation/scene identities make a cleanup plan unsafe: we
+    # cannot reliably target objects or determine which scenes are still used.
+    def require_id(record: dict, kind: str) -> None:
+        if not record.get("uniqueIdentifier"):
+            raise ValueError(f"{kind} {record.get('name', '')!r} has no uniqueIdentifier; "
+                             "re-export before building a cleanup plan")
+
+    for automation in autos:
+        require_id(automation, "automation")
+    if include_scenes:
+        for scene in export.get("scenes", []):
+            require_id(scene, "scene")
+        for automation in autos:
+            for action_set in automation.get("actionSets", []):
+                require_id(action_set, f"action set in automation {automation.get('name', '')!r}")
+
     names = {a.get("name") for a in autos}
     unknown = sorted((keep | enable) - names)
     if unknown:
